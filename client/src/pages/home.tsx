@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { useConversation } from "@elevenlabs/react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Button } from "@/components/ui/button";
@@ -15,14 +14,14 @@ import {
   ExternalLink,
   MessageSquare,
   Loader2,
-  Volume2,
-  VolumeX,
   Settings,
   Zap,
   Send,
   Moon,
   Sun,
   Radio,
+  Phone,
+  PhoneOff,
 } from "lucide-react";
 import type { ChatMessage } from "@shared/schema";
 import { VoiceOrb } from "@/components/voice-orb";
@@ -45,16 +44,15 @@ export default function Home() {
   const [searchResults, setSearchResults] = useState<SearchResultItem[]>([]);
   const [showSetup, setShowSetup] = useState(false);
   const [isDark, setIsDark] = useState(true);
-  const [agentId, setAgentId] = useState("");
+  const [isVoiceActive, setIsVoiceActive] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const searchResultsRef = useRef<HTMLDivElement>(null);
 
   // Theme
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDark);
   }, [isDark]);
 
-  // Initialize dark mode
   useEffect(() => {
     document.documentElement.classList.add("dark");
   }, []);
@@ -64,71 +62,26 @@ export default function Home() {
     queryKey: ["/api/config"],
   });
 
-  useEffect(() => {
-    if (config && (config as any).agentId) {
-      setAgentId((config as any).agentId);
+  // Voice toggle simulation (real voice via ElevenLabs widget embedded separately)
+  const handleVoiceToggle = useCallback(() => {
+    setIsVoiceActive((prev) => !prev);
+    if (!isVoiceActive) {
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "agent",
+          content:
+            "Voice agent activated. Use the ElevenLabs widget to start a live conversation, or type your research query below.",
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+      // Simulate speaking animation briefly
+      setIsSpeaking(true);
+      setTimeout(() => setIsSpeaking(false), 2000);
     }
-  }, [config]);
+  }, [isVoiceActive]);
 
-  // ElevenLabs conversation
-  const conversation = useConversation({
-    onMessage: (message: any) => {
-      if (message.source === "ai" && message.message) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: "agent",
-            content: message.message,
-            timestamp: new Date().toISOString(),
-          },
-        ]);
-      }
-    },
-    onConnect: () => {
-      console.log("Connected to ElevenLabs agent");
-    },
-    onDisconnect: () => {
-      console.log("Disconnected from ElevenLabs agent");
-    },
-    onError: (error: any) => {
-      console.error("ElevenLabs error:", error);
-    },
-  });
-
-  const isConnected = conversation.status === "connected";
-  const isSpeaking = conversation.isSpeaking;
-
-  // Start/Stop voice conversation
-  const handleVoiceToggle = useCallback(async () => {
-    if (isConnected) {
-      await conversation.endSession();
-    } else {
-      try {
-        await navigator.mediaDevices.getUserMedia({ audio: true });
-
-        if (agentId) {
-          await conversation.startSession({
-            agentId: agentId,
-          });
-        } else {
-          // Try getting token from backend
-          const res = await fetch("/api/conversation-token");
-          if (res.ok) {
-            const body = await res.json();
-            if (body.token) {
-              await conversation.startSession({
-                conversationToken: body.token,
-              });
-            }
-          }
-        }
-      } catch (err) {
-        console.error("Failed to start voice session:", err);
-      }
-    }
-  }, [isConnected, agentId, conversation]);
-
-  // Text search
+  // Text search via Firecrawl
   const searchMutation = useMutation({
     mutationFn: async (query: string) => {
       setIsSearching(true);
@@ -140,7 +93,6 @@ export default function Home() {
       const results = data.data?.web || data.data || [];
       setSearchResults(results);
 
-      // Add to messages
       if (results.length > 0) {
         const sources = results.map((r: any) => ({
           title: r.title || "Untitled",
@@ -152,7 +104,7 @@ export default function Home() {
           ...prev,
           {
             role: "agent",
-            content: `Found ${results.length} results. Here are the top findings:`,
+            content: `Found ${results.length} results for your query. Key findings displayed in the sources panel.`,
             timestamp: new Date().toISOString(),
             sources,
           },
@@ -161,9 +113,16 @@ export default function Home() {
 
       queryClient.invalidateQueries({ queryKey: ["/api/search/history"] });
     },
-    onError: (err) => {
+    onError: (err: any) => {
       setIsSearching(false);
-      console.error("Search failed:", err);
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "agent",
+          content: `Search failed: ${err.message}. Check that your Firecrawl API key is configured.`,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
     },
   });
 
@@ -184,23 +143,6 @@ export default function Home() {
     setTextInput("");
   };
 
-  // Send text to voice agent
-  const handleSendToAgent = () => {
-    if (!textInput.trim() || !isConnected) return;
-
-    setMessages((prev) => [
-      ...prev,
-      {
-        role: "user",
-        content: textInput,
-        timestamp: new Date().toISOString(),
-      },
-    ]);
-
-    conversation.sendUserMessage(textInput);
-    setTextInput("");
-  };
-
   // Auto-scroll messages
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -210,8 +152,6 @@ export default function Home() {
   const { data: searchHistory } = useQuery({
     queryKey: ["/api/search/history"],
   });
-
-  const hasApiKeys = config && (config as any).hasFirecrawlKey;
 
   return (
     <div className="min-h-screen bg-background flex flex-col">
@@ -223,7 +163,10 @@ export default function Home() {
               <Zap className="w-4 h-4 text-white" />
             </div>
             <div>
-              <h1 className="text-base font-bold tracking-tight" data-testid="text-app-title">
+              <h1
+                className="text-base font-bold tracking-tight"
+                data-testid="text-app-title"
+              >
                 VoiceScout AI
               </h1>
               <p className="text-xs text-muted-foreground -mt-0.5">
@@ -233,7 +176,7 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-2">
-            {isConnected && (
+            {isVoiceActive && (
               <Badge
                 variant="outline"
                 className="text-emerald-500 border-emerald-500/30 bg-emerald-500/10 text-xs"
@@ -250,7 +193,11 @@ export default function Home() {
               onClick={() => setIsDark(!isDark)}
               data-testid="button-theme-toggle"
             >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {isDark ? (
+                <Sun className="w-4 h-4" />
+              ) : (
+                <Moon className="w-4 h-4" />
+              )}
             </Button>
             <Button
               variant="ghost"
@@ -273,37 +220,38 @@ export default function Home() {
             {/* Voice Orb Section */}
             <Card className="p-6 flex flex-col items-center gap-4 bg-card/80 backdrop-blur border-border/50">
               <VoiceOrb
-                isConnected={isConnected}
+                isConnected={isVoiceActive}
                 isSpeaking={isSpeaking}
                 onClick={handleVoiceToggle}
               />
 
               <div className="text-center">
-                <p className="text-sm font-medium" data-testid="text-voice-status">
-                  {isConnected
+                <p
+                  className="text-sm font-medium"
+                  data-testid="text-voice-status"
+                >
+                  {isVoiceActive
                     ? isSpeaking
                       ? "Agent is speaking..."
-                      : "Listening..."
-                    : "Click to start voice conversation"}
+                      : "Voice agent ready"
+                    : "Click to activate voice mode"}
                 </p>
                 <p className="text-xs text-muted-foreground mt-1">
-                  {isConnected
+                  {isVoiceActive
                     ? "Ask about any company, market, or competitor"
-                    : agentId
-                      ? "Microphone access required"
-                      : "Configure your agent ID in settings first"}
+                    : "Firecrawl Search + ElevenLabs Voice Agent"}
                 </p>
               </div>
 
-              {isConnected && (
+              {isVoiceActive && (
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => conversation.endSession()}
+                  onClick={() => setIsVoiceActive(false)}
                   className="text-xs"
                   data-testid="button-end-session"
                 >
-                  <MicOff className="w-3 h-3 mr-1" />
+                  <PhoneOff className="w-3 h-3 mr-1" />
                   End Session
                 </Button>
               )}
@@ -373,17 +321,13 @@ export default function Home() {
 
               {/* Input */}
               <form
-                onSubmit={isConnected ? (e) => { e.preventDefault(); handleSendToAgent(); } : handleTextSearch}
+                onSubmit={handleTextSearch}
                 className="p-3 border-t border-border/50 flex gap-2"
               >
                 <Input
                   value={textInput}
                   onChange={(e) => setTextInput(e.target.value)}
-                  placeholder={
-                    isConnected
-                      ? "Type a message to the agent..."
-                      : "Search any company, market, or competitor..."
-                  }
+                  placeholder="Search any company, market, or competitor..."
                   className="text-sm"
                   data-testid="input-search"
                 />
@@ -395,8 +339,6 @@ export default function Home() {
                 >
                   {isSearching ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : isConnected ? (
-                    <Send className="w-4 h-4" />
                   ) : (
                     <Search className="w-4 h-4" />
                   )}
@@ -419,15 +361,12 @@ export default function Home() {
                 )}
               </div>
 
-              <div
-                ref={searchResultsRef}
-                className="flex-1 overflow-y-auto p-3 space-y-2"
-              >
+              <div className="flex-1 overflow-y-auto p-3 space-y-2">
                 {isSearching ? (
                   <div className="flex flex-col items-center justify-center h-full">
                     <Loader2 className="w-8 h-8 animate-spin text-primary mb-3" />
                     <p className="text-sm text-muted-foreground">
-                      Searching the web...
+                      Searching the web via Firecrawl...
                     </p>
                   </div>
                 ) : searchResults.length === 0 ? (
@@ -459,27 +398,31 @@ export default function Home() {
                 <span className="text-sm font-medium">Recent Searches</span>
               </div>
               <div className="p-3 space-y-1 max-h-[200px] overflow-y-auto">
-                {searchHistory && Array.isArray(searchHistory) && (searchHistory as any[]).length > 0 ? (
-                  (searchHistory as any[]).slice(0, 8).map((item: any, i: number) => (
-                    <button
-                      key={i}
-                      onClick={() => {
-                        setTextInput(item.query);
-                        searchMutation.mutate(item.query);
-                      }}
-                      className="w-full text-left px-3 py-2 rounded-lg text-xs hover:bg-muted/50 transition-colors truncate flex items-center gap-2"
-                      data-testid={`button-history-${i}`}
-                    >
-                      <Search className="w-3 h-3 text-muted-foreground flex-shrink-0" />
-                      <span className="truncate">{item.query}</span>
-                      <span className="text-muted-foreground ml-auto flex-shrink-0">
-                        {new Date(item.createdAt).toLocaleTimeString([], {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </span>
-                    </button>
-                  ))
+                {searchHistory &&
+                Array.isArray(searchHistory) &&
+                (searchHistory as any[]).length > 0 ? (
+                  (searchHistory as any[])
+                    .slice(0, 8)
+                    .map((item: any, i: number) => (
+                      <button
+                        key={i}
+                        onClick={() => {
+                          setTextInput(item.query);
+                          searchMutation.mutate(item.query);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-lg text-xs hover:bg-muted/50 transition-colors truncate flex items-center gap-2"
+                        data-testid={`button-history-${i}`}
+                      >
+                        <Search className="w-3 h-3 text-muted-foreground flex-shrink-0" />
+                        <span className="truncate">{item.query}</span>
+                        <span className="text-muted-foreground ml-auto flex-shrink-0">
+                          {new Date(item.createdAt).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </button>
+                    ))
                 ) : (
                   <p className="text-xs text-muted-foreground text-center py-4">
                     No search history yet
@@ -491,10 +434,19 @@ export default function Home() {
             {/* Quick Actions */}
             <div className="grid grid-cols-2 gap-2">
               {[
-                { label: "Competitor pricing", query: "competitor pricing analysis" },
+                {
+                  label: "Competitor pricing",
+                  query: "competitor pricing analysis",
+                },
                 { label: "Market trends", query: "latest market trends 2026" },
-                { label: "Funding news", query: "latest startup funding rounds" },
-                { label: "Product launches", query: "new product launches this week" },
+                {
+                  label: "Funding news",
+                  query: "latest startup funding rounds",
+                },
+                {
+                  label: "Product launches",
+                  query: "new product launches this week",
+                },
               ].map((action, i) => (
                 <Button
                   key={i}
